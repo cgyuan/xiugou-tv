@@ -26,6 +26,14 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
+	<!-- 关闭 Impeller，回退 Skia（Metal）。
+	     原因：本工程验证机是 2019 Intel MacBook Pro（UHD 630 + Radeon Pro 5500M），
+	     Impeller 在 Intel 集显 + MetalSDF 文本管线 + 大分辨率 Retina（3072x1920）下
+	     有已知的画面撕裂 / 错块问题，表现就是「整个 app 在页面切换、滚动这类
+	     高变化帧时花屏」。Skia 在这套硬件上稳定。
+	     想重新启用 Impeller：把下面这个键改成 <true/>，然后 flutter build macos。 -->
+	<key>FLTEnableImpeller</key>
+	<false/>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>

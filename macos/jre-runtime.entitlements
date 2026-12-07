@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 内嵌 JRE 的 entitlements：分发给别的机器时 app 要开 Hardened Runtime
+	     （notarization 的前置条件），而 Hardened Runtime 会禁掉 JVM 的 JIT 与
+	     未签名 dylib 加载，导致 java 一启动就崩。这三个键是 JVM 的必需项。 -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>
