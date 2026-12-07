@@ -30,6 +30,30 @@ public final class ViewTreeObserver {
     public void removeOnPreDrawListener(OnPreDrawListener listener) {
     }
 
+    public void addOnDrawListener(OnDrawListener listener) {
+    }
+
+    public void removeOnDrawListener(OnDrawListener listener) {
+    }
+
+    public void addOnWindowAttachListener(OnWindowAttachListener listener) {
+    }
+
+    public void removeOnWindowAttachListener(OnWindowAttachListener listener) {
+    }
+
+    public void addOnWindowFocusChangeListener(OnWindowFocusChangeListener listener) {
+    }
+
+    public void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener listener) {
+    }
+
+    public void addOnTouchModeChangeListener(OnTouchModeChangeListener listener) {
+    }
+
+    public void removeOnTouchModeChangeListener(OnTouchModeChangeListener listener) {
+    }
+
     public void addOnGlobalFocusChangeListener(OnGlobalFocusChangeListener listener) {
         if (listener != null) globalFocusListeners.add(listener);
     }
@@ -64,5 +88,23 @@ public final class ViewTreeObserver {
 
     public interface OnPreDrawListener {
         boolean onPreDraw();
+    }
+
+    public interface OnDrawListener {
+        void onDraw();
+    }
+
+    public interface OnWindowAttachListener {
+        void onWindowAttached();
+
+        void onWindowDetached();
+    }
+
+    public interface OnWindowFocusChangeListener {
+        void onWindowFocusChanged(boolean hasFocus);
+    }
+
+    public interface OnTouchModeChangeListener {
+        void onTouchModeChanged(boolean isInTouchMode);
     }
 }

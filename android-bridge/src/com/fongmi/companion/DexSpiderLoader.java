@@ -1292,9 +1292,11 @@ public class DexSpiderLoader {
         // -jvm11：按实际宿主/载荷类型层次重建 StackMapTable（严格 JVM 拒绝无帧的 tableswitch）。
         // -if52-jvm13：接口静态/默认调用要求 class 52；不复用 RC1 或已有候选的转换缓存。
         // -if52-jvm15：已核对的 PG 转换使用明确失败的译码边界，不能复用旧转换产物。
-        // 加固载荷再带上修补链版本戳：修补器升级后旧产物自动作废（普通 jar 戳为空，缓存名不变）。
+        // -if52-jvm16：JvmVerificationRepair 放宽载荷内私有构造器并将单类/单点修复失败降级为跳过，不再整包拒载。
+        // -if52-jvm17：非 String 引用字段的 String / Class 初值移入 <clinit>（旧产物整类 ClassFormatError）。
+        // -if52-jvm18：带方法体的接口方法（如 protobuf 的桥接方法）把 class 版本抬到 52（旧产物整类 ClassFormatError）。
         String stamp = HardshellPipeline.repairStamp(jarFile);
-        return new File(cacheDir, base + "-if52-jvm15" + stamp + ".jar");
+        return new File(cacheDir, base + "-if52-jvm18" + stamp + ".jar");
     }
 
     /**

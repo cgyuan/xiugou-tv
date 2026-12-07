@@ -25,6 +25,12 @@ final class JvmVerificationRepair {
     private final ClassLoader resolver;
     private int repairedCalls;
     private int addedConstructors;
+    private int widenedConstructors;
+    private int skippedCalls;
+    private int skippedFrameClasses;
+    private int stubbedEmptyMethods;
+    private int movedInitialValues;
+    private int droppedInitialValues;
 
     private JvmVerificationRepair(Set<String> payloadFirst, ClassLoader resolver) {
         this.payloadFirst = Set.copyOf(payloadFirst);
@@ -34,11 +40,16 @@ final class JvmVerificationRepair {
     static void finish(File converted, Set<String> payloadFirst, ClassLoader resolver) throws IOException {
         JvmVerificationRepair repair = new JvmVerificationRepair(payloadFirst, resolver);
         repair.read(converted);
+        repair.stubEmptyMethods();
         repair.repairConstructors();
+        repair.repairStaticInitialValues();
         repair.write(converted.toPath());
         System.out.println("[DexVerification] 重建栈帧 " + repair.nodes.size()
-                + " 类，恢复构造调用 " + repair.repairedCalls + " 处，按需构造转发 "
-                + repair.addedConstructors + " 处");
+                + " 类（跳过 " + repair.skippedFrameClasses + " 类），恢复构造调用 " + repair.repairedCalls
+                + " 处（跳过 " + repair.skippedCalls + " 处），按需构造转发 "
+                + repair.addedConstructors + " 处，放宽私有构造 " + repair.widenedConstructors
+                + " 处，补齐空方法体 " + repair.stubbedEmptyMethods + " 处，静态初值移入 <clinit> "
+                + repair.movedInitialValues + " 处（丢弃类型不符 " + repair.droppedInitialValues + " 处）");
     }
 
     private void read(File jar) throws IOException {
@@ -59,6 +70,73 @@ final class JvmVerificationRepair {
         }
     }
 
+    /** dex2jar 因 MethodTooLargeException 等原因跳过方法体时会留下无 Code 属性的非抽象方法，JVM 加载即抛 ClassFormatError。 */
+    private void stubEmptyMethods() {
+        for (ClassNode node : nodes.values()) {
+            for (MethodNode method : node.methods) {
+                if ((method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) continue;
+                if (method.instructions != null && method.instructions.size() > 0) continue;
+                String msg = "d2j: unsupported method body " + node.name + "." + method.name + method.desc;
+                method.instructions = new InsnList();
+                method.instructions.add(new TypeInsnNode(Opcodes.NEW, "java/lang/UnsupportedOperationException"));
+                method.instructions.add(new InsnNode(Opcodes.DUP));
+                method.instructions.add(new LdcInsnNode(msg));
+                method.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL,
+                        "java/lang/UnsupportedOperationException", "<init>", "(Ljava/lang/String;)V", false));
+                method.instructions.add(new InsnNode(Opcodes.ATHROW));
+                if (method.tryCatchBlocks != null) method.tryCatchBlocks.clear();
+                if (method.localVariables != null) method.localVariables.clear();
+                method.maxStack = 3;
+                method.maxLocals = Math.max(1, Type.getArgumentsAndReturnSizes(method.desc) >> 2);
+                stubbedEmptyMethods++;
+                System.err.println("[DexVerification] 补齐空方法体桩: " + node.name + "." + method.name + method.desc);
+            }
+        }
+    }
+
+    /**
+     * ART 允许任何引用类型的静态字段带 String / Class 初值（dex_file_verifier 的 CheckStaticFieldTypes
+     * 只要求字段是引用类型），dex2jar 原样写成 ConstantValue；HotSpot 只接受 String 字段配 String 常量，
+     * 其余在加载时抛 ClassFormatError（"Bad string initial value"），整个类连同所在站点不可用。
+     * 值能赋给字段类型的，改为 {@code <clinit>} 开头的 ldc + putstatic，赋值时机与 ART 相同（先于类初始化代码）；
+     * 赋不进去的（如 HashMap 字段配 ""）在 JVM 上无法表示，去掉初值，字段从 null 开始。
+     * 基本类型字段与初值类型不一致的 dex 在 ART 校验阶段即被拒，不会到这里。
+     */
+    private void repairStaticInitialValues() {
+        for (ClassNode node : nodes.values()) {
+            InsnList moved = new InsnList();
+            for (FieldNode field : node.fields) {
+                if ((field.access & Opcodes.ACC_STATIC) == 0 || field.value == null) continue;
+                boolean reference = field.desc.startsWith("L") || field.desc.startsWith("[");
+                if (!reference || field.desc.equals("Ljava/lang/String;") && field.value instanceof String) continue;
+                Object value = field.value;
+                field.value = null;
+                String valueType = value instanceof String ? "java/lang/String" : "java/lang/Class";
+                String fieldType = Type.getType(field.desc).getInternalName();
+                boolean assignable;
+                try { assignable = isAssignable(fieldType, valueType); }
+                catch (IOException e) { assignable = false; }
+                if (!assignable) {
+                    droppedInitialValues++;
+                    System.err.println("[DexVerification] 丢弃类型不符的静态初值 " + node.name + "." + field.name
+                            + " " + field.desc + " = " + valueType);
+                    continue;
+                }
+                moved.add(new LdcInsnNode(value));
+                moved.add(new FieldInsnNode(Opcodes.PUTSTATIC, node.name, field.name, field.desc));
+                movedInitialValues++;
+            }
+            if (moved.size() == 0) continue;
+            MethodNode clinit = node.methods.stream().filter(m -> m.name.equals("<clinit>")).findFirst().orElse(null);
+            if (clinit == null) {
+                clinit = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+                clinit.instructions.add(new InsnNode(Opcodes.RETURN));
+                node.methods.add(clinit);
+            }
+            clinit.instructions.insert(moved);
+        }
+    }
+
     /** SourceInterpreter 的复制操作保留原始 NEW；不以指令邻接关系猜测构造接收者。 */
     private void repairConstructors() throws IOException {
         for (ClassNode node : nodes.values()) {
@@ -76,13 +154,20 @@ final class JvmVerificationRepair {
                 };
                 Frame<SourceValue>[] frames;
                 try { frames = new Analyzer<>(interpreter).analyze(node.name, method); }
-                catch (AnalyzerException e) { throw new IOException("Cannot analyze " + node.name + "." + method.name + method.desc, e); }
+                catch (AnalyzerException e) {
+                    skippedCalls++;
+                    System.err.println("[DexVerification] 跳过无法分析的方法 " + node.name + "." + method.name + method.desc + ": " + e.getMessage());
+                    continue;
+                }
                 AbstractInsnNode[] code = method.instructions.toArray();
                 for (int i = 0; i < code.length; i++) {
                     if (!(code[i] instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKESPECIAL
                             || !call.name.equals("<init>") || frames[i] == null) continue;
                     int slot = frames[i].getStackSize() - Type.getArgumentTypes(call.desc).length - 1;
-                    if (slot < 0) throw new IOException("Missing constructor receiver: " + node.name);
+                    if (slot < 0) {
+                        skippedCalls++;
+                        continue;
+                    }
                     SourceValue receiver = frames[i].getStack(slot);
                     if (receiver.insns.size() != 1) continue;
                     AbstractInsnNode origin = receiver.insns.iterator().next();
@@ -94,11 +179,19 @@ final class JvmVerificationRepair {
                         target = node.superName;
                     }
                     if (target == null) continue;
-                    if (!isAssignable(call.owner, target))
-                        throw new IOException("Unproven constructor owner: " + target + " -> " + call.owner + call.desc);
-                    ensureConstructor(target, call.desc, new HashSet<>());
-                    call.owner = target;
-                    repairedCalls++;
+                    try {
+                        if (!isAssignable(call.owner, target)) {
+                            skippedCalls++;
+                            System.err.println("[DexVerification] 跳过未证明的构造归属 " + node.name + "." + method.name + ": " + target + " -> " + call.owner + call.desc);
+                            continue;
+                        }
+                        ensureConstructor(target, call.desc, new HashSet<>());
+                        call.owner = target;
+                        repairedCalls++;
+                    } catch (IOException e) {
+                        skippedCalls++;
+                        System.err.println("[DexVerification] 跳过构造修复 " + node.name + "." + method.name + " (" + target + call.desc + "): " + e.getMessage());
+                    }
                 }
             }
         }
@@ -115,8 +208,14 @@ final class JvmVerificationRepair {
         ClassNode parent = hierarchy(node.superName);
         MethodNode parentCtor = parent.methods.stream().filter(m -> m.name.equals("<init>") && m.desc.equals(descriptor))
                 .findFirst().orElseThrow();
-        if ((parentCtor.access & Opcodes.ACC_PRIVATE) != 0)
-            throw new IOException("Inaccessible parent constructor: " + node.superName + descriptor);
+        if ((parentCtor.access & Opcodes.ACC_PRIVATE) != 0) {
+            if (parent == nodes.get(node.superName)) {
+                parentCtor.access = (parentCtor.access & ~Opcodes.ACC_PRIVATE) | Opcodes.ACC_PROTECTED;
+                widenedConstructors++;
+            } else {
+                throw new IOException("Inaccessible parent constructor: " + node.superName + descriptor);
+            }
+        }
         MethodNode ctor = new MethodNode(Opcodes.ACC_PUBLIC, "<init>", descriptor, null, null);
         ctor.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
         int local = 1;
@@ -132,9 +231,21 @@ final class JvmVerificationRepair {
         addedConstructors++;
     }
 
-    /** 以接口为目标的 invokestatic / invokespecial 从 class 版本 52 起才合法。 */
-    private static void alignInterfaceCallVersion(ClassNode node) {
+    /**
+     * 两类写法从 class 版本 52 起才合法：以接口为目标的 invokestatic / invokespecial，
+     * 以及接口里带方法体的方法（默认、静态、私有、桥接）。ART 都接受，dex2jar 却写出更低的版本号，
+     * HotSpot 加载时整类抛 ClassFormatError（protobuf MessageOrBuilder 的桥接方法 0x1041）。
+     */
+    private static void alignJava8Version(ClassNode node) {
         if ((node.version & 0xffff) >= Opcodes.V1_8) return;
+        if ((node.access & Opcodes.ACC_INTERFACE) != 0) {
+            for (MethodNode method : node.methods) {
+                if ((method.access & Opcodes.ACC_ABSTRACT) == 0 && !method.name.equals("<clinit>")) {
+                    node.version = Opcodes.V1_8;
+                    return;
+                }
+            }
+        }
         for (MethodNode method : node.methods) {
             for (AbstractInsnNode insn : method.instructions) {
                 if (insn instanceof MethodInsnNode call && call.itf &&
@@ -154,7 +265,7 @@ final class JvmVerificationRepair {
                     byte[] data = entry.getValue();
                     if (entry.getKey().endsWith(".class")) {
                         ClassNode node = nodes.get(entry.getKey().substring(0, entry.getKey().length() - 6));
-                        alignInterfaceCallVersion(node);
+                        alignJava8Version(node);
                         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
                             @Override protected String getCommonSuperClass(String a, String b) {
                                 try { return commonSuper(a, b); }
@@ -162,7 +273,10 @@ final class JvmVerificationRepair {
                             }
                         };
                         try { node.accept(writer); data = writer.toByteArray(); }
-                        catch (RuntimeException e) { throw new IOException("Cannot rebuild frames: " + node.name + ": " + e.getMessage(), e); }
+                        catch (RuntimeException e) {
+                            skippedFrameClasses++;
+                            System.err.println("[DexVerification] 跳过栈帧重建 " + node.name + ": " + e.getMessage());
+                        }
                     }
                     out.putNextEntry(new ZipEntry(entry.getKey()));
                     out.write(data);

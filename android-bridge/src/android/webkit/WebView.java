@@ -1,7 +1,7 @@
 package android.webkit;
 
 import android.content.Context;
-import android.view.View;
+import android.view.ViewGroup;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,7 +16,7 @@ import java.util.Map;
  * 让它保持惰性比「假装加载」更安全：一旦回调 {@code shouldInterceptRequest}，载荷会以为页面
  * 已加载并进入依赖 JS 的分支。
  */
-public class WebView extends View {
+public class WebView extends ViewGroup {
 
     private WebSettings settings;
     private WebViewClient webViewClient;
