@@ -54,9 +54,26 @@ mkdir -p "$out_dir" "$dist_dir"
 rm -f "$dist_dir"/companion-service-*.jar
 
 # ---------- classpath ----------
+# 编译期看到的 org.json 必须与打包进 jar 的那份完全一致。
+#
+# 下面展开依赖时会主动删掉 json-2* 的 org/，让 Android 语义的 android-json 胜出
+# （JSONException extends Exception）。但 find 的产出顺序不保证，若编译期反而是
+# JSON-java 的版本（JSONException extends RuntimeException）先命中，javac 就会按它
+# 计算多 catch 的栈帧 LUB：
+#
+#     catch (org.json.JSONException | IllegalArgumentException invalid)
+#     → LUB(JSONException⊂RuntimeException, IllegalArgumentException) = RuntimeException
+#
+# 于是 handler 帧写成 stack=[java/lang/RuntimeException]；而运行期加载的是
+# extends Exception 的那份，类一链接就抛
+#     VerifyError: Stack map does not match the one at exception handler …
+# 表现为整站「站点插件加载失败」。所以这里显式剔除 json-2*，与打包取舍保持一致。
 sep=':'
 compile_jars=()
-while IFS= read -r -d '' f; do compile_jars+=("$f"); done < <(find "$lib_dir" -maxdepth 1 -name '*.jar' -print0)
+while IFS= read -r -d '' f; do
+  case "$(basename "$f")" in json-2*) continue ;; esac
+  compile_jars+=("$f")
+done < <(find "$lib_dir" -maxdepth 1 -name '*.jar' -print0)
 while IFS= read -r -d '' f; do compile_jars+=("$f"); done < <(find "$unidbg_dir" -maxdepth 1 -name '*.jar' -print0)
 classpath="$(IFS="$sep"; echo "${compile_jars[*]}")"
 

@@ -1,4 +1,4 @@
-﻿# Build script for Companion Service Jar
+# Build script for Companion Service Jar
 param([string]$StagingDirectory, [string]$UdfSourceArchive)
 $ErrorActionPreference = "Stop"
 
@@ -41,10 +41,26 @@ Get-ChildItem -LiteralPath $distDir -Filter 'companion-service-*.jar' -File -Err
         Write-Host "Removed stale pending jar: $($_.Name)"
     }
 
+# 编译期看到的 org.json 必须与打进 jar 的那份完全一致。
+#
+# 下面展开依赖时会主动删掉 json-2*（标准 JSON-java）的 org/，让 Android 语义的
+# android-json 胜出（JSONException extends Exception）。但若编译期反而是 JSON-java
+# 先命中（它的 JSONException extends RuntimeException），javac 会按那个层次计算多
+# catch 的栈帧 LUB：
+#
+#     catch (org.json.JSONException | IllegalArgumentException invalid)
+#     → LUB(JSONException⊂RuntimeException, IllegalArgumentException) = RuntimeException
+#
+# 于是 handler 帧写成 stack=[java/lang/RuntimeException]；运行期加载的却是 extends
+# Exception 的那份，类一链接就抛
+#     VerifyError: Stack map does not match the one at exception handler …
+# 表现为整站「站点插件加载失败」（Bili.hasStandaloneCatalog 就是这么炸的）。
+# 目录枚举顺序各平台不保证，这里和 build.sh 一样显式剔除 json-2*。
 $compileJars = @()
-$compileJars += Get-ChildItem -Path $libDir -Filter "*.jar" -ErrorAction SilentlyContinue
+$compileJars += @(Get-ChildItem -Path $libDir -Filter "*.jar" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike 'json-2*' })
 if (Test-Path $unidbgDir) {
-    $compileJars += Get-ChildItem -Path $unidbgDir -Filter "*.jar" -ErrorAction SilentlyContinue
+    $compileJars += @(Get-ChildItem -Path $unidbgDir -Filter "*.jar" -ErrorAction SilentlyContinue)
 }
 $classpath = ($compileJars | ForEach-Object { $_.FullName }) -join [System.IO.Path]::PathSeparator
 $sep = [System.IO.Path]::PathSeparator
